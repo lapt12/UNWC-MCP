@@ -1,0 +1,21 @@
+node_modules/
+dist/
+*.tsbuildinfo
+.DS_Store
+
+# 認証情報と、手元だけの設定
+.env
+.env.*
+*.env
+!.env.example
+.mcp.json
+.claude/settings.local.json
+
+# 個人情報が入りうるもの (保存した画面、通信の記録、操作の記録)
+*.html
+*.htm
+*.mhtml
+*.webarchive
+*_files/
+*.har
+*.jsonl
