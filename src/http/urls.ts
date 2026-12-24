@@ -82,6 +82,23 @@ export interface GetPolicy {
   session: SessionName;
   /** do_contents.php を開いてよいか。種類を確かめた資料と掲示板か、確認を取った受験のときだけ true にする。 */
   openContent: boolean;
+  /** 「採点・終了」か中断を送った後に、WebClass が次の画面へ移すために通す do_contents.php を追ってよいか。attempt だけで効く。 */
+  leaveContent?: boolean;
+}
+
+/** 開き直すか始める印が付いた do_contents.php か。教材一覧のリンクには reset_status、説明画面の「開始」の後には start_from_show_info が付く。 */
+const hasStartMark = (url: URL): boolean => url.searchParams.has('reset_status') || url.searchParams.has('start_from_show_info');
+
+/** 値を見せてよいクエリー。ほかは、個人や受験に結び付く値や、一時的な値が入りうるので、名前だけにする。 */
+const SHOWN_VALUES = new Set(['reset_status', 'start_from_show_info', 'content_mode', 'language', 'mbl']);
+
+/** 止めた理由を後から調べられるように、クエリーの項目の名前を並べる。acs_ はどの URL にも付くので省く。 */
+function describeQuery(url: URL): string {
+  const items = [...url.searchParams].filter(([name]) => name !== 'acs_').slice(0, 20).map(([name, value]) => {
+    if (!/^\w{1,30}$/.test(name)) return '(読めない名前)';
+    return SHOWN_VALUES.has(name) && /^\w{0,12}$/.test(value) ? `${name}=${value}` : name;
+  });
+  return `クエリーの項目: ${items.join('、') || 'なし'}`;
 }
 
 export function assertSameOrigin(url: URL, config: Config): void {
@@ -106,10 +123,12 @@ export function assertGetAllowed(url: URL, config: Config, policy: GetPolicy): v
   // リンク教材から別の教材の受験へ移されても、始めない。
   if (policy.session === 'material' && ANSWER_SCREENS.test(path)) throw blocked('受験の画面なので、資料を読む操作では開かない');
   if (isContentOpening(url)) {
-    if (policy.session === 'top' || policy.session === 'info' || !policy.openContent) throw blocked('開くと利用や受験が始まるおそれがある');
-    // 教材一覧のリンクには reset_status、説明画面の「開始」の後には start_from_show_info が付く。どちらも無いのは「終了」のリンク。
-    const starts = url.searchParams.has('reset_status') || url.searchParams.has('start_from_show_info');
-    if (policy.session === 'material' && !starts) throw blocked('教材を終える動きをする URL なので開かない');
+    const isLeaving = policy.session === 'attempt' && policy.leaveContent === true && !hasStartMark(url);
+    if (!isLeaving && (policy.session === 'top' || policy.session === 'info' || !policy.openContent)) {
+      throw new UnwcError('BLOCKED_URL', `開くと利用や受験が始まるおそれがある: ${path} (${describeQuery(url)})`);
+    }
+    // 開き直す印も始める印も無いのは、「終了」のリンク。
+    if (policy.session === 'material' && !hasStartMark(url)) throw blocked('教材を終える動きをする URL なので開かない');
   }
 }
 

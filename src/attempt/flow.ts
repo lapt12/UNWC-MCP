@@ -2,8 +2,8 @@ import { layoutChanged, UnwcError } from '../errors.ts';
 import { oneLine, withDocument } from '../html/dom.ts';
 import { collectForm } from '../html/form.ts';
 import type { FormSubmission } from '../html/form.ts';
-import type { Page, WebClassClient } from '../http/client.ts';
-import { paths, stripToken } from '../http/urls.ts';
+import type { GetOptions, Page, WebClassClient } from '../http/client.ts';
+import { isContentOpening, paths, stripToken } from '../http/urls.ts';
 import { sameName } from '../webclass/contents.ts';
 import { fetchContentInfo, infoMismatch, parseContentInfo } from '../webclass/info.ts';
 import type { ContentInfo } from '../webclass/info.ts';
@@ -34,11 +34,12 @@ export type AttemptCommand =
 
 /**
  * 送信は届いたが、その後の画面を読めなかった。url を GET すれば、送り直さずに読み直せる。
+ * 着いたのが do_contents.php なら、GET し直すと次の受験が始まるおそれがあるので、url は null にする。
  * 送る前の誤りは、ほかのコードのまま投げる。code が OPERATION_UNCERTAIN なら、届いたおそれがある。
  */
 export class UnreadScreenError extends UnwcError {
   /** acs_ を含むことがある。道具の結果に入れない。 */
-  readonly url: string;
+  readonly url: string | null;
 
   constructor(url: string, cause: unknown) {
     const reason = cause instanceof UnwcError ? cause.message : '予期しない誤り';
@@ -48,7 +49,7 @@ export class UnreadScreenError extends UnwcError {
       '送り直さない。利用者に、ブラウザーの画面で今の状態を確かめてもらう。',
       { cause }
     );
-    this.url = url;
+    this.url = isContentOpening(new URL(url)) ? null : url;
   }
 }
 
@@ -114,7 +115,7 @@ export async function openAttempt(
       return collectForm(form, { submitter: start });
     });
     beforeSend?.();
-    return submit(client, submission, true).catch(explainLogin);
+    return submit(client, submission, { openContent: true }).catch(explainLogin);
   }
 }
 
@@ -170,9 +171,9 @@ export function isSameContent(answer: AnswerPage, target: Pick<ActiveAttempt, 'c
 }
 
 /** 1 回だけ送る。ここより後の誤りは、送り直してよい誤りと取り違えないよう、すべて OPERATION_UNCERTAIN にする。 */
-async function submit(client: WebClassClient, submission: FormSubmission, openContent: boolean): Promise<AttemptOutcome> {
+async function submit(client: WebClassClient, submission: FormSubmission, options: GetOptions): Promise<AttemptOutcome> {
   if (submission.method !== 'post') throw layoutChanged('POST のフォーム');
-  return read(client, await client.post(submission.url, submission.body, { openContent }), openContent);
+  return read(client, await client.post(submission.url, submission.body, options), options.openContent);
 }
 
 /** 教材を開いたか、送った後の画面を読む。 */
@@ -205,8 +206,9 @@ export async function sendCommand(
     if (page !== undefined) setField(form, 'page', String(page));
     return collectForm(form);
   });
-  // 終了の応答から do_contents.php へ移されると、次の受験が始まるおそれがあるので、開かない。
-  return submit(client, submission, false);
+  // 採点は送った時点で済み、応答は do_contents.php を通って次の画面へ移す (自習の実物)。ブラウザーも自動で移るので、終える操作のときだけ追う。
+  // 開き直す印か始める印が付いていれば、次の受験が始まるおそれがあるので、追わない。
+  return submit(client, submission, { leaveContent: command.type === 'finish' || command.type === 'suspend' });
 }
 
 /** 終了の前の確認の画面で「採点」を押す。sendCmd の値が回答の画面と同じかは未確認。 */
@@ -217,7 +219,7 @@ export async function confirmFinish(client: WebClassClient, { url, html }: Finis
     setField(form, 'sendCmd', 'grade');
     return collectForm(form);
   });
-  return submit(client, submission, false);
+  return submit(client, submission, { leaveContent: true });
 }
 
 /** 読めない解答欄が 1 つでもあれば、どの操作もフォーム全体を送るので、回答が抜けるおそれがある。 */

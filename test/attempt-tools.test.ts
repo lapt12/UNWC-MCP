@@ -887,6 +887,144 @@ test('終了の後に、何も示さず授業のページへ移されたら、�
   assert.equal((await log()).at(-1), 'webclass_finish_attempt uncertain');
 });
 
+/** 採点か中断の応答を、クエリーを変えた do_contents.php への移動にする。 */
+const toOpening = (query: string): FakeRoute => altered('grade', () => jumpPage(query));
+const jumpPage = (query: string): string => String(jumpTo(`do_contents.php?${query}`).body);
+const openings = (requests: FakeRequest[]): FakeRequest[] => requests.filter(({ path }) => path.endsWith('/do_contents.php'));
+
+test('採点の後に do_contents.php へ移される教材でも、そこを 1 回だけ開いて終える', async t => {
+  const { fake, ctx, call, start, commands, log } = await setUp(t);
+  await start('移されて終わる自習');
+  await call('webclass_save_answers', { answers: [{ question_no: 1, value: '2' }], move: 'next' });
+  await call('webclass_save_answers', { answers: [{ question_no: 2, value: ['this', 'that'] }], move: 1 });
+  const before = openings(fake.requests).length;
+  const closed = attemptOf(await call('webclass_finish_attempt'));
+  assert.equal(closed.status, 'closed');
+  assert.match(closed.score!, /^\d+\/\d+$/);
+  const [left, ...more] = openings(fake.requests).slice(before);
+  assert.deepEqual([left!.query.has('reset_status'), left!.query.has('start_from_show_info'), more.length], [false, false, 0]);
+  assert.equal(fake.state.attempt.finished.length, 1);
+  assert.deepEqual(commands(), ['next', '1', 'grade']);
+  assert.equal(ctx.activeAttempt, null);
+  assert.equal((await log()).at(-1), 'webclass_finish_attempt done');
+});
+
+test('中断の後に do_contents.php へ移される教材でも、しおりをつけて閉じる', async t => {
+  const { fake, call, start } = await setUp(t);
+  await start('移されて終わる自習');
+  const closed = attemptOf(await call('webclass_suspend_attempt'));
+  assert.equal(closed.status, 'closed');
+  assert.match(closed.message, /しおりをつけて中断した/);
+  assert.equal(fake.state.attempt.runs.get(fakeId('移されて終わる自習'))!.status, 'suspended');
+});
+
+for (const [what, query, shown] of [
+  ['開き直す印がある', (id: string) => `reset_status=1&set_contents_id=${id}&acs_=${acs()}`, 'reset_status=1、set_contents_id'],
+  [
+    '始める印がある',
+    (id: string) => `set_contents_id=${id}&language=JAPANESE&rnd=ab12c&content_mode=i&start_from_show_info=true&content_mode=q&utitle=himitsu&acs_=${acs()}`,
+    'set_contents_id、language=JAPANESE、rnd、content_mode=i、start_from_show_info=true、content_mode=q、utitle'
+  ]
+] as const) {
+  test(`採点の後に移された do_contents.php に${what}なら、開かずに、クエリーの名前を伝える`, async t => {
+    const { fake, ctx, call, start, sent, log } = await setUp(t);
+    const id = fakeId('移されて終わる自習');
+    await start('移されて終わる自習');
+    await call('webclass_save_answers', { answers: [{ question_no: 1, value: '2' }], move: 'next' });
+    const before = openings(fake.requests).length;
+    fake.routes.unshift(toOpening(query(id)));
+    const failed = textOfResult(await call('webclass_finish_attempt'));
+    assert.match(failed, /^\[OPERATION_UNCERTAIN\]/);
+    assert.ok(failed.includes(`クエリーの項目: ${shown})`), failed);
+    assert.doesNotMatch(failed, new RegExp(`${id}|ab12c|himitsu`));
+    // 一覧から開き直すと、保存した回答が出ないことがある。
+    assert.match(failed, /webclass_get_attempt で画面を読み直す[^]*新しい受験になり[^]*先に、送った回答をまとめて利用者に渡/);
+    assert.equal(openings(fake.requests).length, before);
+    assert.equal((await log()).at(-1), 'webclass_finish_attempt uncertain');
+
+    // 設問の画面が出ても、採点は送った時点で済んでいる。もう一度送らせない。
+    fake.routes.shift();
+    const graded = attemptOf(await call('webclass_get_attempt'));
+    assert.equal(graded.status, 'closed');
+    assert.match(graded.message, /採点・終了は済んでいた.*回答の履歴/);
+    assert.match(graded.score!, /^\d+$/);
+    assert.deepEqual([sent().length, fake.state.attempt.finished.length], [2, 1]);
+    assert.equal(ctx.activeAttempt, null);
+  });
+}
+
+test('採点が届かず設問の画面が出たら、前の記録と取り違えず、済んでいないと伝える', async t => {
+  const { fake, call, start } = await setUp(t);
+  const id = fakeId('移されて終わる自習');
+  fake.state.detail.results.set(id, [{ time: new Date(Date.now() - 60_000 + 9 * 3_600_000).toISOString().slice(0, 19).replace('T', ' '), grade: '-', score: '1' }]);
+  await start('移されて終わる自習');
+  await call('webclass_save_answers', { answers: [{ question_no: 1, value: '2' }], move: 'next' });
+  fake.state.faults.push({ method: 'POST', path: ANSWER_PATH, effect: 'drop' });
+  assert.match(textOfResult(await call('webclass_finish_attempt')), /^\[OPERATION_UNCERTAIN\]/);
+  const shown = attemptOf(await call('webclass_get_attempt'));
+  assert.equal(shown.status, 'answering');
+  assert.match(shown.message, /記録が無いので.*済んでいないとみられる.*承諾を取り直す/);
+  // 履歴を読むのは別のセッションなので、受験はそのまま続けられる。
+  assert.equal(attemptOf(await call('webclass_finish_attempt')).status, 'closed');
+  assert.equal(fake.state.attempt.finished.length, 1);
+});
+
+test('採点の後に設問の画面が出て、回答の履歴も読めなければ、済んだか分からないと伝え、送り直しを勧めない', async t => {
+  const { fake, call, start } = await setUp(t);
+  await start('移されて終わる自習');
+  fake.routes.unshift(toOpening('reset_status=1'));
+  assert.match(textOfResult(await call('webclass_finish_attempt')), /^\[OPERATION_UNCERTAIN\]/);
+  fake.routes.unshift(({ path }) => (path.endsWith('/results') ? { status: 403 } : undefined));
+  const shown = attemptOf(await call('webclass_get_attempt'));
+  assert.equal(shown.status, 'answering');
+  assert.match(shown.message, /済んだかは分からないので、送り直さず/);
+});
+
+test('採点の後に移された do_contents.php が別の教材のものなら、開かない', async t => {
+  const { fake, call, start } = await setUp(t);
+  await start('移されて終わる自習');
+  const before = openings(fake.requests).length;
+  fake.routes.unshift(toOpening(`set_contents_id=${fakeId('1 回だけの自習')}`));
+  assert.match(textOfResult(await call('webclass_finish_attempt')), /^\[OPERATION_UNCERTAIN\].*別の教材へ移された/);
+  assert.equal(openings(fake.requests).length, before);
+});
+
+test('採点でない送信の後は、do_contents.php へ移されても開かない', async t => {
+  const { fake, call, start } = await setUp(t);
+  await start('移されて終わる自習');
+  const before = openings(fake.requests).length;
+  fake.routes.unshift(altered('next', () => jumpPage(`set_contents_id=${fakeId('移されて終わる自習')}`)));
+  assert.match(textOfResult(await call('webclass_save_answers', { move: 'next' })), /^\[OPERATION_UNCERTAIN\].*クエリーの項目: set_contents_id/);
+  assert.equal(openings(fake.requests).length, before);
+});
+
+test('採点の後の do_contents.php で応答が切れたら、やり直さず、教材を開けなかったとは伝えない', async t => {
+  const { fake, call, start } = await setUp(t);
+  await start('移されて終わる自習');
+  const before = openings(fake.requests).length;
+  fake.state.faults.push({ method: 'GET', path: /do_contents/, effect: 'drop' });
+  const failed = textOfResult(await call('webclass_finish_attempt'));
+  assert.match(failed, /^\[OPERATION_UNCERTAIN\] 送信の結果が分からない: 送った後の画面を開けなかった/);
+  assert.doesNotMatch(failed, /教材を開けたか/);
+  assert.equal(openings(fake.requests).length, before + 1);
+});
+
+test('採点の後に、回答の無い設問の画面が出たら、新しい受験が始まったおそれを伝える', async t => {
+  const { fake, call, start, log } = await setUp(t);
+  const id = fakeId('移されて終わる自習');
+  await start('移されて終わる自習');
+  await call('webclass_save_answers', { answers: [{ question_no: 1, value: '2' }], move: 'next' });
+  fake.routes.unshift(({ method, path, query }, state) => {
+    if (method !== 'GET' || !path.endsWith('/do_contents.php') || query.has('reset_status')) return undefined;
+    state.attempt.runs.get(id)!.answers.clear();
+    return jumpTo(`qstn_frame.php?set_contents_id=${id}&acs_=${acs()}`);
+  });
+  const shown = attemptOf(await call('webclass_finish_attempt'));
+  assert.equal(shown.status, 'answering');
+  assert.match(shown.message, /新しい受験が始まったおそれ.*何も送らずに、利用者に伝える/);
+  assert.equal((await log()).at(-1), 'webclass_finish_attempt uncertain');
+});
+
 /** 採点も中断もせずに、授業のページへ移す。 */
 const toCourse =
   (method: string): FakeRoute =>

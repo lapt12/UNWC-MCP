@@ -62,6 +62,11 @@ export interface FakeQuiz {
   confirms?: boolean;
   /** 確認の画面に足す文。 */
   confirmNote?: string;
+  /**
+   * 採点か中断を送ると、その時点で済み、応答が do_contents.php へ移す。そこを開くまでは、同じセッションで設問の画面も出る。
+   * 採点の応答がそこへ移すことと、開かなくても採点が済み、設問が出ることは実物 (自習)。クエリーと、中断での動きは推測。
+   */
+  leavesThroughOpening?: boolean;
   /** 終わった画面に、点数と正解の表を出す。 */
   showsResult?: boolean;
 }
@@ -139,6 +144,7 @@ const QUIZZES: Record<string, FakeQuiz> = {
   しおりの無い自習: { layout: 'single', questions: [radio, checkbox], noBookmark: true },
   回答で進む自習: { layout: 'single', questions: [radio, dropdown, radio], branching: true },
   全部答えるまで終われない自習: { layout: 'single', questions: [radio, ordinal], mustAnswerAll: true },
+  移されて終わる自習: { layout: 'single', questions: [radio, wordinput], leavesThroughOpening: true, showsResult: true },
   確認が挟まる自習: { layout: 'single', questions: [radio, wordinput], confirms: true, showsResult: true },
   時間制限の自習: { layout: 'single', questions: [radio, wordinput] },
   '1 回だけの自習': { layout: 'single', questions: [radio] },

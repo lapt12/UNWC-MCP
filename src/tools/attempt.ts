@@ -15,8 +15,8 @@ import { saveResponse } from '../http/files.ts';
 import { downloadAttachment } from '../webclass/attachments.ts';
 import { contentState, findContent, isMaterialKind, sameName } from '../webclass/contents.ts';
 import type { Content } from '../webclass/contents.ts';
-import { fetchContentDetail } from '../webclass/detail.ts';
-import type { ContentDetail } from '../webclass/detail.ts';
+import { fetchAttemptResults, fetchContentDetail } from '../webclass/detail.ts';
+import type { AttemptResult, ContentDetail } from '../webclass/detail.ts';
 import { fetchContentInfo, infoMismatch } from '../webclass/info.ts';
 import type { ContentInfo } from '../webclass/info.ts';
 import { confirmationTokenSchema, contentsIdSchema, courseIdSchema, offsetSchema, registerTool, sliceItems } from './support.ts';
@@ -246,12 +246,20 @@ export function registerAttemptTools(server: McpServer, ctx: AppContext): void {
         const reason = error instanceof UnwcError ? error.message : '予期しない誤り';
         throw new UnwcError(code, `受験中の画面を読み直せなかった: ${reason}\n${progress(running)}`, browserGuide(attempt), { cause: error });
       }
+      // 採点が済んだ後も、同じセッションでは設問の画面が出る (自習の実物)。画面だけで、済んでいないと決めない。
+      const graded = outcome.type === 'screen' && sent?.command.type === 'finish' ? await findGraded(ctx, attempt, sent.at) : undefined;
+      if (graded?.result) {
+        const closed: AttemptOutcome = { type: 'closed', title: '', notices: [], score: graded.result.score };
+        return settle(ctx, attempt, running, closed, `採点・終了は済んでいた。WebClass の回答の履歴に、${graded.result.answeredAt} の記録がある。`);
+      }
       const save = sent && sent.answers.length > 0 ? checkSaved(sent.page, outcome, sent.answers) : undefined;
       const message =
         outcome.type === 'closed' && !isLeftOpen(running, outcome)
           ? '画面を読み直したら、受験の画面は閉じていた。採点・終了が済んだかは、利用者がブラウザーで確かめる。'
-          : outcome.type === 'screen' && sent?.command.type === 'finish'
-            ? '画面を読み直したら、設問の画面が出た。採点・終了は済んでいないとみられる。'
+          : graded
+            ? graded.isReadable
+              ? '画面を読み直したら、設問の画面が出た。WebClass の回答の履歴にも、送った後の記録が無いので、採点・終了は済んでいないとみられる。終えるなら、利用者の承諾を取り直す。'
+              : '画面を読み直したら、設問の画面が出た。採点が済んでいても、この画面が出ることがある。回答の履歴を読めず、済んだかは分からないので、送り直さず、利用者がブラウザーの成績の画面で確かめる。'
             : `画面を読み直した。${(outcome.type === 'screen' && running.sends === 0 && running.guide) || ''}`;
       return settle(ctx, attempt, running, outcome, message, save, sent?.page);
     }
@@ -489,14 +497,39 @@ export function registerAttemptTools(server: McpServer, ctx: AppContext): void {
 }
 
 function finished(ctx: AppContext, attempt: ActiveAttempt, running: RunningAttempt, outcome: AttemptOutcome): Answer {
-  const message =
-    outcome.type !== 'closed'
+  const isRestarted = isEmptied(running, outcome);
+  if (isRestarted) running.saved.clear();
+  const message = isRestarted
+    ? '採点・終了を送ったら、回答の入っていない設問の画面が出た。採点が済んで、新しい受験が始まったおそれがある。何も送らずに、利用者に伝える。webclass_get_content_info の results は、受験中の印を外してから見られる。'
+    : outcome.type !== 'closed'
       ? '採点・終了を送ったが、まだ終わっていない。画面の知らせを確かめる。'
       : outcome.isUnproven
-        ? '採点・終了を送ったら、授業のページへ移された。終わったかは確かめられていないので、送り直さず、利用者がブラウザーで確かめる。'
+        ? '採点・終了を送ったら、授業のページへ移された。終わったかは確かめられていないので、送り直さない。webclass_get_content_info の results に今の時刻の行があるかを見て、無ければ利用者がブラウザーで確かめる。'
         : '採点・終了を送り、受験の画面が閉じた。';
   return settle(ctx, attempt, running, outcome, message);
 }
+
+/** WebClass と手元の時計のずれと、秒の端数を見込む分。長くすると、送る前の記録を取り違える。 */
+const CLOCK_MARGIN_MS = 5000;
+
+/** 採点・終了を送った後の記録が、回答の履歴にあるか。受験とは別のセッションで読むので、開いている画面には影響しない。 */
+async function findGraded(ctx: AppContext, attempt: ActiveAttempt, sentAt: number): Promise<{ isReadable: boolean; result?: AttemptResult }> {
+  try {
+    const results = await fetchAttemptResults(ctx.info, attempt.courseId, attempt.contentsId);
+    const result = results.find(({ answeredAt }) => answeredAt !== null && Date.parse(answeredAt) >= sentAt - CLOCK_MARGIN_MS);
+    return { isReadable: true, ...(result && { result }) };
+  } catch {
+    return { isReadable: false };
+  }
+}
+
+/** 保存した回答が、1 つでも画面から分かるか。 */
+const hasAnswers = ({ pages, fields }: AnswerPage): boolean =>
+  pages.some(({ answered }) => answered === true) || fields.some(({ saved }) => [saved].flat().some(value => value !== null && value !== ''));
+
+/** 終了を送る前の画面にあった回答が、戻った設問の画面に 1 つも無いか。採点が済み、次の受験が始まったのかもしれない。 */
+const isEmptied = ({ screen }: RunningAttempt, outcome: AttemptOutcome): boolean =>
+  screen !== null && outcome.type === 'screen' && hasAnswers(screen.answer) && !hasAnswers(outcome.screen.answer);
 
 /** 確認の後に、ほかのページの回答を書き直しても、今のページには現れない。送った回数で、変わったことを見分ける。 */
 const progressKey = ({ id, sends }: RunningAttempt): string => `${id}:${sends}`;
@@ -657,6 +690,7 @@ async function send(
   const screen = requireScreen(running);
   const isEnding = command.type === 'finish' || command.type === 'suspend';
   let isOther = false;
+  const sentAt = Date.now();
   running.sends++;
   try {
     return await recorded(ctx, tool, attempt, async () => {
@@ -675,11 +709,11 @@ async function send(
     // 届いていないか断られただけなら、今の画面のまま続けられる。
     if (error.code === 'HTTP_ERROR') throw new UnwcError(error.code, message, `時間をおいて、もう一度試す。続けられないとき: ${browserGuide(attempt)}`, { cause: error });
     running.confirming = null;
-    running.reload = { url: isOther ? null : error instanceof UnreadScreenError ? error.url : screen.answer.url };
+    running.reload = { url: isOther ? null : (error instanceof UnreadScreenError ? error.url : null) ?? screen.answer.url };
     if (error.code === 'SESSION_EXPIRED') {
       throw new UnwcError(error.code, `${message}\nログインし直しても今の画面は使えないので、ここからは続けられない。`, browserGuide(attempt), { cause: error });
     }
-    running.sent = { command, page: screen.answer, answers };
+    running.sent = { command, at: sentAt, page: screen.answer, answers };
     running.ending = isEnding;
     if (isOther) throw new UnwcError(error.code, message, browserGuide(attempt), { cause: error });
     throw new UnwcError(error.code, message, `送り直さず、まず webclass_get_attempt で画面を読み直す。読み直せないとき: ${browserGuide(attempt)}`, { cause: error });
@@ -702,7 +736,8 @@ async function recorded(ctx: AppContext, tool: string, attempt: ActiveAttempt, r
     // 終了や中断が済まずに画面が残ったときも、開始や保存のはずが画面が閉じたときも、done にしない。
     const closes = tool === 'webclass_finish_attempt' || tool === 'webclass_suspend_attempt';
     const isExpected = outcome.type === (closes ? 'closed' : 'screen') && !(outcome.type === 'closed' && outcome.isUnproven);
-    await append(isExpected ? 'done' : outcome.type === 'closed' ? 'uncertain' : 'failed');
+    const isUnclear = outcome.type === 'closed' || (closes && attempt.running !== undefined && isEmptied(attempt.running, outcome));
+    await append(isExpected ? 'done' : isUnclear ? 'uncertain' : 'failed');
     return outcome;
   } catch (error) {
     await append(error instanceof UnwcError && error.code !== 'OPERATION_UNCERTAIN' ? 'failed' : 'uncertain');
@@ -717,6 +752,7 @@ function progress(running: RunningAttempt): string {
 function browserGuide(attempt: ActiveAttempt): string {
   return (
     `利用者がブラウザーで WebClass に入り、授業の教材一覧から「${attempt.contentsName}」を開いて、今の状態を確かめて続ける。` +
+    '一覧から開くと新しい受験になり、利用回数が 1 回増えて、保存した回答が出ないことがある。先に、送った回答をまとめて利用者に渡しておく。' +
     'その後、webclass_suspend_attempt に discard: true を渡すと、ほかの道具が使えるようになる。'
   );
 }

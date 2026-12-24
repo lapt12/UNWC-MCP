@@ -24,6 +24,7 @@
  * | しおりの無い自習 | 中断できない |
  * | 回答で進む自習 | branch_mode。前へ戻ると今の回答が消える |
  * | 全部答えるまで終われない自習 | 未回答がある間 continuebutton があり、終了を断る |
+ * | 移されて終わる自習 | grade と bookmark は送った時点で済み、応答が do_contents.php へ移す。そこを開くまでは、設問の画面も出る |
  * | 確認が挟まる自習、確認が挟まるレポート | grade の応答が確認の画面 (#QstnEndConfirm)。もう 1 回 grade を送ると終わる。quiz.confirmNote で文を足せる |
  * | 時間制限の自習 | 説明画面で止まる。制限時間 5 分。state.attempt.clockOffsetMs を進めると時間切れになる |
  * | 1 回だけの自習 | 説明画面で止まる。回数の上限 1 回 |
@@ -115,6 +116,8 @@ export function createAttemptState() {
     waiting: new Map<string, string>(),
     /** セッションごとの、「開始」を受け付けた教材。次の do_contents.php で始まる。 */
     allowed: new Map<string, string>(),
+    /** セッションごとの、採点か中断が済み、do_contents.php の先で見せる画面。 */
+    leaving: new Map<string, FakeReply>(),
     submissions: [] as FakeAttemptSubmission[],
     finished: [] as FakeFinish[],
     /** 断った送信の理由。空であることを試験で確かめる。 */
@@ -212,7 +215,14 @@ function openContents({ query, session }: FakeRequest, state: FakeState): FakeRe
     if (!isAllowed) return pageJump();
   } else {
     // reset_status の無い URL は「終了」に使われる。
-    if (!query.has('reset_status')) return leave(state, session, course);
+    if (!query.has('reset_status')) {
+      const shown = state.attempt.leaving.get(session.id);
+      if (!shown) return leave(state, session, course);
+      state.attempt.leaving.delete(session.id);
+      state.attempt.active.delete(session.id);
+      return shown;
+    }
+    state.attempt.leaving.delete(session.id);
     const { description, restrict, absolute, password, notStartable } = content;
     const stops = description !== undefined || restrict !== undefined || absolute !== undefined || password !== undefined || notStartable;
     if (stops) {
@@ -361,6 +371,14 @@ function submitAnswer(request: FakeRequest, state: FakeState, run: FakeRun, time
 
   if (isOver(time)) return finish(run, state, session, 'timeup');
 
+  /** 済ませてから do_contents.php へ移す教材では、そこを開くまで、同じセッションで設問の画面も出る。 */
+  const throughOpening = (complete: () => FakeReply): FakeReply => {
+    const shown = complete();
+    if (!run.quiz.leavesThroughOpening) return shown;
+    state.attempt.leaving.set(session.id, shown);
+    state.attempt.active.set(session.id, run);
+    return jumpTo(`do_contents.php?set_contents_id=${run.shownAs.id}&language=JAPANESE&acs_=${acs()}`);
+  };
   const single = run.quiz.layout === 'single';
   const show = (...notices: Notice[]) => html(pages.answerPage(run, time, notices));
   /** 画面にある操作だけを受ける。 */
@@ -394,10 +412,12 @@ function submitAnswer(request: FakeRequest, state: FakeState, run: FakeRun, time
     case 'bookmark':
       if (!single || run.quiz.noBookmark || confirming) return reject('画面に無い操作: bookmark');
       save(request, run);
-      run.status = 'suspended';
-      run.usedMs += nowMs(state) - run.startedAt;
-      state.attempt.active.delete(session.id);
-      return html(pages.messagePage('notice', 'しおりをつけて終了しました', '<p>この教材の提出は完了していません。</p>'));
+      return throughOpening(() => {
+        run.status = 'suspended';
+        run.usedMs += nowMs(state) - run.startedAt;
+        state.attempt.active.delete(session.id);
+        return html(pages.messagePage('notice', 'しおりをつけて終了しました', '<p>この教材の提出は完了していません。</p>'));
+      });
     case 'grade': {
       save(request, run);
       submitTexts(state, run);
@@ -405,7 +425,7 @@ function submitAnswer(request: FakeRequest, state: FakeState, run: FakeRun, time
         return show({ kind: 'error', text: '現在はこの教材を終了できません。すべての設問に回答してください。' });
       }
       if (run.quiz.confirms && !confirming) return html(pages.confirmPage(run, time));
-      return finish(run, state, session, 'grade');
+      return throughOpening(() => finish(run, state, session, 'grade'));
     }
     default:
       return reject(`知らない sendCmd: ${command === '' ? '(空)' : command}`);

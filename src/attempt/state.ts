@@ -23,6 +23,8 @@ export interface ActiveAttempt {
 /** 送ったが、戻った画面をまだ読めていない操作。読み直した画面と比べる。 */
 export interface SentCommand {
   command: AttemptCommand;
+  /** 送った時刻 (ミリ秒)。回答の履歴に、この後の採点があるかを見るのに使う。 */
+  at: number;
   /** 送ったときの画面。 */
   page: AnswerPage;
   answers: readonly AnswerInput[];

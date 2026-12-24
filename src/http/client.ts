@@ -59,6 +59,8 @@ export interface Media {
 export interface GetOptions {
   /** do_contents.php を開いてよいか。種類を確かめた資料と掲示板か、確認を取った受験のときだけ true にする。 */
   openContent?: boolean;
+  /** 「採点・終了」か中断を送るときだけ true にする。応答が移す do_contents.php のうち、開き直す印も始める印も無いものを追う。 */
+  leaveContent?: boolean;
 }
 
 export interface PostJsonOptions {
@@ -205,8 +207,9 @@ export class WebClassClient {
     try {
       last = await this.#follow(first, this.#policy(options), readText, {});
     } catch (error) {
-      if (isUncertain(error)) throw error;
-      throw uncertain(`送った後の画面を開けなかった (${(error as Error).message})`, error);
+      if (isUncertain(error) && !options.leaveContent) throw error;
+      // 送った後に通る do_contents.php で失敗したのを、教材を開けなかったと伝えない。
+      throw uncertain(`送った後の画面を開けなかった (${messageOf(error).replace(OPENING_UNCERTAIN, '')})`, error);
     }
     if (last instanceof LoginRequired) {
       this.#loggedIn = false;
@@ -284,8 +287,8 @@ export class WebClassClient {
     this.#loggedIn = true;
   }
 
-  #policy({ openContent = false }: GetOptions): GetPolicy {
-    return { session: this.#session, openContent };
+  #policy({ openContent = false, leaveContent = false }: GetOptions): GetPolicy {
+    return { session: this.#session, openContent, leaveContent };
   }
 
   #resolve(url: string): URL {
@@ -739,11 +742,13 @@ function reasonOf(error: unknown): string {
 
 const messageOf = (error: unknown): string => (error as Error).message.replace(/。$/, '');
 
+const OPENING_UNCERTAIN = '教材を開けたか分からない: ';
+
 /** 教材を開く要求を送った後で、始まったかどうかを確かめられないとき。 */
 export function openingUncertain(url: URL, reason: string, cause?: unknown): UnwcError {
   return new UnwcError(
     'OPERATION_UNCERTAIN',
-    `教材を開けたか分からない: ${reason}${reason.includes(url.pathname) ? '' : `: ${url.pathname}`}`,
+    `${OPENING_UNCERTAIN}${reason}${reason.includes(url.pathname) ? '' : `: ${url.pathname}`}`,
     '利用回数を使ったか、受験が始まったおそれがある。開き直す前に、教材の利用回数と回答の履歴を確かめる。',
     { cause }
   );

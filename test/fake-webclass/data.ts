@@ -130,6 +130,7 @@ export function createCourses(): FakeCourse[] {
             content('しおりの無い自習', '自習'),
             content('回答で進む自習', '自習'),
             content('全部答えるまで終われない自習', '自習'),
+            content('移されて終わる自習', '自習'),
             content('確認が挟まる自習', '自習'),
             content('時間制限の自習', '自習', { restrict: ['制限時間 [5 分]'] }),
             content('1 回だけの自習', '自習', { restrict: ['実行回数 [1 回まで]'], absolute: ['あと 1 回実施できます。'] }),

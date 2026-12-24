@@ -323,6 +323,11 @@ test('副作用のある URL と外の URL を開かず、そのためのログ�
   for (const path of ['textbook.php', 'qstn_frame.php', 'loadit.php', 'mbl.php/bbs/', 'mbl.php/textbooks/']) await rejectsWith(ctx.info.get(`/webclass/${path}`), 'BLOCKED_URL');
   await rejectsWith(ctx.material.get(`/webclass/do_contents.php?set_contents_id=${id}`, { openContent: true }), 'BLOCKED_URL');
   await rejectsWith(ctx.attempt.get(`/webclass/do_contents.php?reset_status=1&set_contents_id=${id}`), 'BLOCKED_URL');
+  // 終える移動として許しても、開き直す印か始める印があれば開かない。受験のほかのセッションには効かない。
+  for (const mark of ['reset_status=1', 'start_from_show_info=true']) {
+    await rejectsWith(ctx.attempt.get(`/webclass/do_contents.php?${mark}&set_contents_id=${id}`, { leaveContent: true }), 'BLOCKED_URL');
+  }
+  for (const client of [ctx.top, ctx.info, ctx.material]) await rejectsWith(client.get(`/webclass/do_contents.php?set_contents_id=${id}`, { leaveContent: true }), 'BLOCKED_URL');
   await rejectsWith(ctx.attempt.post('https://example.com/', new FormData()), 'BLOCKED_URL');
   // 提出や受験の開始は、読み取りのセッションから送れない。
   for (const [client, path] of [
