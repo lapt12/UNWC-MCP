@@ -203,7 +203,7 @@ function readFields(document: Document, form: HTMLFormElement, layout: AnswerPag
   for (const fieldset of document.querySelectorAll('fieldset[id^="QF_"]')) {
     numbers.add(positiveInteger(fieldset.id.slice(3)) ?? fail('問題番号 (fieldset の id)'));
   }
-  // 見た実物 (経路 A が 1 件) には fieldset と style が付いていた。ほかの形は分からないので、無くても拾う。
+  // 見た実物 (route が form の 1 件) には fieldset と style が付いていた。ほかの形は分からないので、無くても拾う。
   const strayFiles = new Map<Control, number>();
   for (const element of [...uploads, ...controls.filter(control => control.type === 'file' && !control.closest('.d-and-d-upload'))]) {
     if (element.closest('fieldset[id^="QF_"]')) continue;
@@ -392,7 +392,7 @@ function readText(inputs: Control[]): FieldContent {
   };
 }
 
-/** 経路 A は実物 1 件 (送る前の画面) に合わせた。経路 B の実物は無く、要素と属性の名前は画面の JavaScript による。 */
+/** route が form の画面は、実物 1 件 (送る前の画面) に合わせた。upload の実物は無く、要素と属性の名前は画面の JavaScript による。 */
 function readReport(document: Document, questionNo: number, uploads: Element[], files: Control[]): FieldContent {
   const max = positiveInteger(document.querySelector('input[name="MAX_FILE_SIZE"]')?.getAttribute('value'));
   const area = document.getElementById(`QF_${questionNo}`);
@@ -439,7 +439,7 @@ export const FILE_TYPES: Record<string, readonly string[]> = {
   PDF: ['pdf']
 };
 
-/** 形式と大きさの制限。実物の経路 A では、属性でなく、欄の下の文 (p.tips) にだけある。MAX_FILE_SIZE は、文の上限より大きいことがある。 */
+/** 形式と大きさの制限。route が form の実物では、属性でなく、欄の下の文 (p.tips) にだけある。MAX_FILE_SIZE は、文の上限より大きいことがある。 */
 function fileLimits(element: Element, area: Element, max: number | undefined): Pick<ReportField, 'acceptedTypes' | 'maxBytes'> {
   const tips = [...area.querySelectorAll('.tips')];
   const sizeTips = tips.map(textOf).filter(tip => tip.includes('最大アップロードファイルサイズ'));

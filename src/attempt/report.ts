@@ -542,7 +542,7 @@ async function sendFile(
   });
 }
 
-/** 経路 A。sendReport は、サーバーから見ると、ファイルを付けてフォーム全体を送るだけである。 */
+/** route が form のときの送り方。sendReport は、サーバーから見ると、ファイルを付けてフォーム全体を送るだけである。 */
 function buildReportForm({ html, answer }: AttemptScreen, questionNo: number, file: File): Promise<{ url: string; body: FormData }> {
   return withDocument(html, answer.url, document => {
     const stop = (reason: string) => new UnwcError('UNSUPPORTED_PAGE', `${reason}ので、送らずに止めた。`, 'ブラウザーで提出する。');

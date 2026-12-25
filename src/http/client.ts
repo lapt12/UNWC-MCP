@@ -173,7 +173,7 @@ export class WebClassClient {
   }
 
   /**
-   * 画像、音声、部品の JSON を、64 MiB までメモリーに読む。
+   * 教材の素材 (画像や音声など) を、64 MiB までメモリーに読む。
    * WebClass の外なら、許したホストだけから Cookie なしで取る。
    */
   async getMedia(url: string): Promise<Media> {

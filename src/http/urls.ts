@@ -48,7 +48,7 @@ const ALWAYS_BLOCKED = [
 
 /**
  * 教材の中身の画面。info が 1 度でも開くと、その後の show_info.php に別の資料が出る。
- * 設計の禁止の一覧に足したもの: show_info.php から先へ移されたときに止める (実際に移されるかは未確認)。
+ * show_info.php からここへ移されたときにも止める (実際に移されるかは未確認)。
  */
 const CONTENT_SCREENS = [
   /^\/webclass\/(?:d?qstn_|textbook\b|txtbk|loadit\b)/,
